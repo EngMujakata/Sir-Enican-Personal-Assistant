@@ -1,1 +1,349 @@
-System in production...
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>My Assistant</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#f3f6fb;color:#172b4d;padding-bottom:calc(84px + env(safe-area-inset-bottom))}
+header{position:sticky;top:0;z-index:2;background:#0f4fa8;color:#fff;padding:14px 16px;display:flex;gap:10px;align-items:center;font-weight:600;font-size:18px}
+header img{height:32px;border-radius:6px}
+main{max-width:600px;margin:auto;padding:14px}
+section{display:none}section.on{display:block}
+h3{font-size:14px;font-weight:600;color:#5e6c84;margin:20px 2px 8px}
+.card{background:#fff;border:1px solid #dfe5ef;border-radius:10px;padding:14px;margin-bottom:12px}
+.late{border-left:4px solid #b42318}
+input,select,textarea,button{font:inherit;width:100%;min-height:44px;padding:10px 12px;margin:4px 0;border:1px solid #cbd4e3;border-radius:8px;background:#fff;color:inherit}
+:focus-visible{outline:2px solid #1463d8;outline-offset:1px}
+button{display:flex;align-items:center;justify-content:center;gap:8px;background:#0f5cc0;border-color:#0f5cc0;color:#fff;font-weight:600;cursor:pointer}
+button.alt{background:#fff;border-color:#cbd4e3;color:#24457a}
+button.wa{background:#0b6b4a;border-color:#0b6b4a}
+.row{display:flex;gap:8px}
+svg{width:20px;height:20px;flex:none;fill:none;stroke:#6b7280;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#fff;border-top:1px solid #dfe5ef;padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex-direction:column;gap:2px;background:none;border:0;border-top:3px solid transparent;border-radius:0;margin:0;color:#6b7280;font-size:12px;font-weight:500}
+nav button.on{color:#0f4fa8;border-top-color:#0f4fa8;font-weight:700}
+nav svg{width:24px;height:24px}
+dialog{border:0;border-radius:12px;width:90%;max-width:400px}
+@media print{header,nav,section>*:not(#pdf){display:none!important}#pdf{display:block!important}}
+#pdf{display:none}
+</style>
+</head>
+<body>
+<header><img src="logo.png" alt="">My Assistant</header>
+<main>
+<section id="tasks" class="on">
+  <button class="alt" data-i="speaker" onclick="brief()">What should I follow up?</button>
+  <div class="card">
+    <textarea id="text" placeholder="Tadiwa, fetch the water in an hour"></textarea>
+    <div class="row"><button class="alt" id="mic" data-i="mic" onclick="record()">Record</button><button onclick="parse({text:v('text')})">Prepare task</button></div>
+    <div id="draft" hidden>
+      <input id="dTitle" placeholder="Task">
+      <input id="dPerson" list="people" placeholder="Who?">
+      <input id="dDue" type="datetime-local">
+      <select id="dRepeat"><option value="">One-time task</option><option value="daily">Continuous: report every day</option></select>
+      <button class="wa" onclick="sendTask()">Send on WhatsApp</button>
+    </div>
+  </div>
+  <div id="briefBox"></div>
+  <div id="taskList"></div>
+</section>
+
+<section id="accounts">
+  <div class="card">
+    <select id="mType"><option value="give">Give money</option><option value="take">Take money</option></select>
+    <input id="mPerson" list="people" placeholder="Person">
+    <input id="mAmount" type="number" inputmode="decimal" placeholder="Amount ($)">
+    <input id="mReason" placeholder="What is it for?">
+    <select id="mReturns"><option value="yes">It must be paid back</option><option value="no">Not coming back</option></select>
+    <label>Pay back by <input id="mDue" type="date"></label>
+    <button onclick="addMoney(false)">Save</button>
+    <button class="wa" onclick="addMoney(true)">Save and tell them on WhatsApp</button>
+  </div>
+  <button class="alt" data-i="speaker" onclick="report()">Generate report</button>
+  <div id="reportBox"></div>
+  <div id="moneyList"></div>
+</section>
+
+<section id="projects">
+  <div class="card">
+    <input id="pName" placeholder="New project name"><button onclick="addProject()">Create project</button>
+  </div>
+  <div class="card">
+    <select id="pick" onchange="render()"></select>
+    <input id="eItem" placeholder="Spent on (e.g. bricks)">
+    <input id="eAmount" type="number" inputmode="decimal" placeholder="Amount ($)">
+    <button onclick="addExpense()">Add expense</button>
+  </div>
+  <div class="card" id="bill"></div>
+  <div class="row"><button class="alt" onclick="pdf()">Save as PDF</button><button class="wa" onclick="wa('',billText())">Share on WhatsApp</button></div>
+  <pre id="pdf"></pre>
+</section>
+
+<section id="settings">
+  <div class="card">
+    <input id="pin" type="password" placeholder="PIN">
+    <input id="cc" placeholder="Country code (263)">
+    <button onclick="saveSettings()">Save settings</button>
+  </div>
+  <div class="card">
+    <button onclick="importContacts()">Import from phone contacts</button>
+    <input id="cName" placeholder="Name"><input id="cPhone" type="tel" placeholder="Phone">
+    <button class="alt" onclick="addContact(v('cName'),v('cPhone'))">Add worker</button>
+  </div>
+  <div id="contactList"></div>
+</section>
+</main>
+<datalist id="people"></datalist>
+<dialog id="sent"><p id="sentText"></p><button onclick="confirmSent(true)">Yes, I sent it</button><button class="alt" onclick="confirmSent(false)">No, cancel</button></dialog>
+<nav></nav>
+
+<script>
+const ICONS = {tasks:'<rect x="4" y="4" width="16" height="17" rx="2"/><path d="M9 3h6v3H9zM8.5 13l2.5 2.5 4.5-5"/>',money:'<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M16 12.5h5M3 10h18"/>',folder:'<path d="M3 6a2 2 0 012-2h4l2 3h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>',sliders:'<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',speaker:'<path d="M4 9v6h4l5 4V5L8 9zM16.5 8.5a5 5 0 010 7"/>',mic:'<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/>',stop:'<rect x="6" y="6" width="12" height="12" rx="2"/>',check:'<path d="M5 12.5l4.5 4.5L19 7"/>'};
+const icon = n => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[n]}</svg>`;
+const $ = id => document.getElementById(id), v = id => $(id).value.trim();
+const store = (k, x) => x === undefined ? JSON.parse(localStorage.getItem(k) || 'null') : localStorage.setItem(k, JSON.stringify(x));
+const esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const when = ms => ms ? new Date(+ms).toLocaleString([], {weekday:'short', day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'}) : 'no time set';
+// Paste your Apps Script web app URL (ends in /exec) here
+const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbz0mk1SgFB8p3j2mPf0PVzRta1CtPUnd95cIcv1ovsuHGoCdrqkOJeAQa96BsSOTnH0/exec';
+let db = {tasks:[], money:[], projects:[], expenses:[], contacts:[]}, cfg = store('cfg') || {cc:'263'}, announced = new Set(), rec;
+
+[['tasks','tasks','Tasks'],['accounts','money','Accounting'],['projects','folder','Projects'],['settings','sliders','Settings']].forEach(([id, ic, name], i) => {
+  const b = document.createElement('button');
+  b.innerHTML = icon(ic) + name;
+  if (!i) b.className = 'on';
+  b.onclick = () => {
+    document.querySelectorAll('section,nav button').forEach(x => x.classList.remove('on'));
+    $(id).classList.add('on'); b.classList.add('on');
+  };
+  document.querySelector('nav').append(b);
+});
+
+async function api(action, data) {
+  if (!WEB_APP_URL.endsWith('/exec')) return alert('Set WEB_APP_URL in index.html first.');
+  if (!cfg.pin) return alert('Enter your PIN in Settings.');
+  try {
+    const r = await (await fetch(WEB_APP_URL, {method:'POST', body: JSON.stringify({pin:cfg.pin, action, data})})).json();
+    if (r.error) throw new Error(r.error);
+    if (r.tasks) { db = r; render(); }
+    return r;
+  } catch (e) { alert('Could not reach your sheet: ' + e.message); }
+}
+const save = (tab, row) => api('save', {tab, row});
+function say(t) { speechSynthesis.cancel(); [].concat(t).forEach(x => speechSynthesis.speak(new SpeechSynthesisUtterance(x))); }
+
+const contact = name => db.contacts.find(c => c.name.toLowerCase() === name.toLowerCase())
+  || db.contacts.find(c => name && c.name.toLowerCase().includes(name.toLowerCase()));
+function wa(phone, text) {
+  let n = String(phone).replace(/\D/g, '');
+  if (n.startsWith('00')) n = n.slice(2); else if (n.startsWith('0')) n = cfg.cc + n.slice(1);
+  window.open(`https://wa.me/${n}?text=${encodeURIComponent(text)}`, '_blank');
+}
+
+async function parse(input) {
+  const now = new Date();
+  const r = await api('parse', {...input, now: now.toString(),
+    people: db.contacts.map(c => c.name).join(', '),
+    tasks: JSON.stringify(db.tasks.filter(t => t.status !== 'done').map(t => ({id:t.id, person:t.person, title:t.title})))});
+  if (!r) return;
+  if (r.action === 'report') report();
+  else if (r.action === 'complete') {
+    const t = db.tasks.find(t => t.id === r.taskId);
+    if (t && confirm(`Mark "${t.title}" (${t.person}) as done?`)) done(t.id);
+    else if (!t) say('I could not tell which task you finished.');
+  } else if (r.action === 'task') {
+    $('draft').hidden = false;
+    $('dTitle').value = r.title || '';
+    $('dRepeat').value = r.continuous ? 'daily' : '';
+    $('dPerson').value = contact(r.person || '')?.name || r.person || '';
+    const d = r.due ? new Date(r.due) : null;
+    $('dDue').value = d ? new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '';
+    say('Check the task, then send it.');
+  } else say('Sorry, I did not get a task from that.');
+}
+
+async function record() {
+  if (rec?.state === 'recording') return rec.stop();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({audio:true}), chunks = [];
+    rec = new MediaRecorder(stream);
+    rec.ondataavailable = e => chunks.push(e.data);
+    rec.onstop = () => {
+      stream.getTracks().forEach(t => t.stop());
+      $('mic').innerHTML = icon('mic') + 'Record';
+      const f = new FileReader(), mime = rec.mimeType.split(';')[0];
+      f.onload = () => parse({audio: f.result.split(',')[1], mime});
+      f.readAsDataURL(new Blob(chunks, {type: mime}));
+    };
+    rec.start();
+    $('mic').innerHTML = icon('stop') + 'Stop';
+  } catch (e) { alert('Allow microphone access to record.'); }
+}
+
+function sendTask() {
+  const c = contact(v('dPerson')), title = v('dTitle'), due = v('dDue') ? new Date(v('dDue')).getTime() : '';
+  if (!c || !title) return alert('Enter the task and choose a saved worker.');
+  const row = {id:uid(), title, person:c.name, phone:c.phone, due, repeat: v('dRepeat'), dueText: v('dRepeat') ? 'daily by ' + clock(due) : due ? when(due) : '', status:'assigned', created:new Date().toISOString()};
+  store('pending', row);
+  wa(c.phone, `Hi ${c.name}, ${title}${row.repeat ? '. Please send me a report every day by ' + clock(due) : due ? '. Please finish by ' + when(due) : ''}.`);
+}
+function askSent() {
+  const p = store('pending');
+  if (p && !$('sent').open) { $('sentText').textContent = `Did you send "${p.title}" to ${p.person}?`; $('sent').showModal(); }
+}
+async function confirmSent(yes) {
+  const p = store('pending');
+  $('sent').close();
+  if (yes && !(await save('tasks', p))) return;
+  store('pending', null);
+  if (yes) { $('draft').hidden = true; $('text').value = ''; say(`Task assigned to ${p.person}.`); }
+}
+const done = id => ($('briefBox').innerHTML = '') || save('tasks', {...db.tasks.find(t => t.id === id), status:'done'});
+function follow(id) {
+  const t = db.tasks.find(t => t.id === id);
+  wa(t.phone, t.repeat ? `Hi ${t.person}, please send me today's report on: ${t.title}.` : `Hi ${t.person}, following up: ${t.title}. Is it done?`);
+}
+
+const open = () => db.tasks.filter(t => t.status !== 'done').sort((a, b) => (a.due || 9e15) - (b.due || 9e15));
+const today = () => new Date().toLocaleDateString('en-CA');
+const clock = ms => ms ? new Date(+ms).toTimeString().slice(0, 5) : '17:00';
+// A continuous task waits for a report each day; a one-time task waits until done
+const waiting = t => !t.repeat || !(t.lastReport === today() && t.lastResult === 'yes');
+const late = t => waiting(t) && (t.repeat ? clock(t.due) <= clock(Date.now()) : t.due && +t.due <= Date.now());
+const status = t => t.repeat
+  ? (!waiting(t) ? 'report received today' : t.lastReport === today() ? 'report not received today' : 'waiting for today\'s report, due ' + clock(t.due))
+  : `${late(t) ? 'overdue since' : 'due'} ${when(t.due)}`;
+async function mark(id, received) {
+  const t = db.tasks.find(t => t.id === id), date = today();
+  $('briefBox').innerHTML = '';
+  await save('reports', {id: id + '_' + date, taskId:id, person:t.person, date, received});
+  await save('tasks', {...t, lastReport:date, lastResult:received});
+}
+const daysTo = d => Math.round((new Date(d + 'T00:00') - new Date().setHours(0,0,0,0)) / 864e5);
+function remind(id) {
+  const m = db.money.find(m => m.id === id);
+  wa(m.phone, m.type === 'give' ? `Hi ${m.person}, a reminder about the $${m.amount} for ${m.reason}, to be paid back by ${m.due || 'an agreed date'}.`
+    : `Hi ${m.person}, about the $${m.amount} I owe you for ${m.reason}.`);
+}
+const owing = () => db.money.filter(m => m.returns === 'yes' && m.status !== 'done');
+const left = d => {
+  if (!d) return 'no return date';
+  const n = Math.round((new Date(d + 'T00:00') - new Date().setHours(0,0,0,0)) / 864e5);
+  return n < 0 ? `${-n} days overdue` : n ? `${n} days left` : 'due today';
+};
+const owed = m => m.type === 'give' ? `${m.person} owes you $${m.amount}` : `You owe ${m.person} $${m.amount}`;
+
+function brief() {
+  const tasks = open().filter(waiting).map(t => ({
+    text: t.repeat ? `Get today's report from ${t.person} on ${t.title}. Did they give it to you?`
+      : `Follow up ${t.person} to check if this is done: ${t.title}, ${status(t)}.`,
+    call: `follow('${esc(t.id)}')`, can: true }));
+  const money = owing().filter(m => m.due && daysTo(m.due) <= 7).sort((a, b) => a.due.localeCompare(b.due)).map(m => ({
+    text: `${m.type === 'give' ? 'Follow up ' + m.person + ', who owes you' : 'Pay ' + m.person + ', you owe'} $${m.amount} for ${m.reason}, ${left(m.due)}.`,
+    call: `remind('${esc(m.id)}')`, can: m.phone }));
+  const items = [...tasks, ...money];
+  const intro = `You have ${tasks.length} task follow ups and ${money.length} money follow ups this week.`;
+  $('briefBox').innerHTML = `<div class="card"><b>${intro}</b>${items.map(i => `<p>${esc(i.text)}</p>${i.can ? `<button class="alt" onclick="${i.call}">Follow up on WhatsApp</button>` : ''}`).join('')}</div>`;
+  say([intro, ...items.map(i => i.text)]);
+}
+const total = type => owing().filter(m => m.type === type).reduce((s, m) => s + +m.amount, 0).toFixed(2);
+function report() {
+  const today = db.money.filter(m => new Date(m.created).toDateString() === new Date().toDateString());
+  const lines = [
+    today.length ? 'Today:' : 'No money recorded today.',
+    ...today.map(m => `You ${m.type === 'give' ? 'gave' : 'took'} $${m.amount} ${m.type === 'give' ? 'to' : 'from'} ${m.person} for ${m.reason}.`),
+    'Outstanding:',
+    ...owing().map(m => `${owed(m)}, ${left(m.due)}.`),
+    `Total owed to you: $${total('give')}. Total you owe: $${total('take')}.`,
+    `Pending tasks: ${open().length}.`,
+    ...open().map(t => `${t.person}: ${t.title}, ${status(t)}.`)
+  ];
+  $('reportBox').innerHTML = `<div class="card">${lines.map(esc).join('<br>')}</div>`;
+  say(lines);
+}
+
+async function addMoney(send) {
+  const c = contact(v('mPerson')), person = c?.name || v('mPerson'), amount = v('mAmount');
+  if (!person || !(amount > 0)) return alert('Enter the person and amount.');
+  if (send && !c) return alert('Save this person in Settings first.');
+  const m = {id:uid(), type:v('mType'), person, phone:c?.phone || '', amount, reason:v('mReason'), returns:v('mReturns'), due:v('mReturns') === 'yes' ? v('mDue') : '', status:'open', created:new Date().toISOString()};
+  if (send) wa(m.phone, `Hi ${person}, ${m.type === 'give' ? 'I have given you' : 'I have received from you'} $${amount} for ${m.reason}.${m.due ? ' To be paid back by ' + m.due + '.' : ''}`);
+  if (await save('money', m)) ['mPerson','mAmount','mReason','mDue'].forEach(i => $(i).value = '');
+}
+const settle = id => confirm('Mark as fully paid back?') && save('money', {...db.money.find(m => m.id === id), status:'done'});
+
+async function addProject() {
+  if (v('pName') && await save('projects', {id:uid(), name:v('pName'), created:new Date().toISOString()})) $('pName').value = '';
+}
+async function addExpense() {
+  if (!v('pick') || !v('eItem') || !(v('eAmount') > 0)) return alert('Choose a project, then enter the item and amount.');
+  if (await save('expenses', {id:uid(), projectId:v('pick'), item:v('eItem'), amount:v('eAmount'), created:new Date().toISOString()})) $('eItem').value = $('eAmount').value = '';
+}
+const spent = () => db.expenses.filter(e => e.projectId === v('pick'));
+function billText() {
+  const p = db.projects.find(p => p.id === v('pick'));
+  return p ? `${p.name}\n` + spent().map(e => `${e.item}: $${e.amount}`).join('\n') + `\nTotal invested: $${spent().reduce((s, e) => s + +e.amount, 0).toFixed(2)}` : 'No project yet';
+}
+function pdf() { $('pdf').textContent = billText(); window.print(); }
+
+function addContact(name, phone) {
+  if (!name || !phone) return;
+  const old = db.contacts.find(c => c.name === name);
+  $('cName').value = $('cPhone').value = '';
+  return save('contacts', {id: old?.id || uid(), name, phone});
+}
+async function importContacts() {
+  if (!navigator.contacts?.select) return alert('This browser cannot open your contacts. Use Chrome on Android, or add workers by hand.');
+  try {
+    for (const c of await navigator.contacts.select(['name','tel'], {multiple:true})) await addContact(c.name[0], c.tel[0]);
+  } catch (e) { alert('Import did not finish: ' + e.message); }
+}
+function saveSettings() {
+  cfg = {pin:v('pin'), cc:v('cc') || '263'};
+  store('cfg', cfg); api('all');
+}
+
+// Lists show 5 items, then 5 more as you scroll
+const limit = {};
+const page = (key, items, html) => items.slice(0, limit[key] ||= 5).map(html).join('')
+  + (items.length > limit[key] ? `<button class="alt more" onclick="more('${key}')">Show more</button>` : '');
+function more(key) { limit[key] += 5; render(); }
+addEventListener('scroll', () => {
+  document.querySelectorAll('section.on .more').forEach(b => {
+    if (b.getBoundingClientRect().top < innerHeight - 70) b.click();
+  });
+}, {passive:true});
+
+function render() {
+  $('taskList').innerHTML = page('tasks', open(), t => `<div class="card ${late(t) ? 'late' : ''}"><b>${esc(t.title)}</b><br>${esc(t.person)}, ${status(t)}${t.repeat ? `<div class="row"><button class="alt" onclick="mark('${esc(t.id)}','yes')">Received</button><button class="alt" onclick="mark('${esc(t.id)}','no')">Not received</button></div>` : ''}<div class="row"><button class="wa" onclick="follow('${esc(t.id)}')">Follow up</button><button class="alt" onclick="done('${esc(t.id)}')">${icon('check')}${t.repeat ? 'End task' : 'Done'}</button></div></div>`) || '<p>No pending tasks.</p>';
+  $('moneyList').innerHTML = [['give','Debtors (owe you)'],['take','Creditors (you owe)']].map(([type, h]) => `<h3>${h}</h3>` + page(type, owing().filter(m => m.type === type), m => `<div class="card">${esc(owed(m))}<br>${esc(m.reason)}, ${left(m.due)}<button class="alt" onclick="settle('${esc(m.id)}')">${icon('check')}Paid back</button></div>`)).join('');
+  const sel = v('pick');
+  $('pick').innerHTML = db.projects.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+  if (db.projects.some(p => p.id === sel)) $('pick').value = sel;
+  $('bill').innerHTML = `<b>Total invested: $${spent().reduce((s, e) => s + +e.amount, 0).toFixed(2)}</b>` + page('bill' + v('pick'), spent().reverse(), e => `<div>${esc(e.item)}: $${esc(e.amount)}</div>`);
+  $('people').innerHTML = db.contacts.map(c => `<option value="${esc(c.name)}">`).join('');
+  $('contactList').innerHTML = page('contacts', db.contacts, c => `<div class="card">${esc(c.name)}, ${esc(c.phone)}</div>`);
+}
+
+document.querySelectorAll('[data-i]').forEach(b => b.insertAdjacentHTML('afterbegin', icon(b.dataset.i)));
+
+// Check the sheet every minute and speak up about newly overdue tasks
+async function poll() {
+  if (!cfg.pin || !(await api('all', {ver: db.ver}))) return;
+  render();
+  const fresh = open().filter(t => late(t) && !announced.has(t.id + today()));
+  fresh.forEach(t => announced.add(t.id + today()));
+  if (fresh.length) say(fresh.map(t => t.repeat ? `Did ${t.person} give you today's report on ${t.title}?` : `Follow up with ${t.person}. Was this completed: ${t.title}?`).join(' '));
+}
+['pin','cc'].forEach(k => $(k).value = cfg[k] || '');
+document.addEventListener('visibilitychange', () => document.hidden || askSent());
+// Browsers only allow speech after a tap, so greet on the first one
+if (cfg.pin) api('all').then(r => { if (r) document.addEventListener('click', e => { if (!e.target.closest('button')) brief(); else if (e.target.closest('nav')) brief(); open().filter(late).forEach(t => announced.add(t.id + today())); }, {once:true}); });
+askSent();
+setInterval(poll, 60000);
+</script>
+</body>
+</html>
