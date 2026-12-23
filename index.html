@@ -6,6 +6,7 @@
 <title>My Assistant</title>
 <style>
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 body{margin:0;font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#f3f6fb;color:#172b4d;padding-bottom:calc(84px + env(safe-area-inset-bottom))}
 header{position:sticky;top:0;z-index:2;background:#0f4fa8;color:#fff;padding:14px 16px;display:flex;gap:10px;align-items:center;font-weight:600;font-size:18px}
 header img{height:32px;border-radius:6px}
@@ -25,13 +26,11 @@ nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#fff;border-t
 nav button{flex-direction:column;gap:2px;background:none;border:0;border-top:3px solid transparent;border-radius:0;margin:0;color:#6b7280;font-size:12px;font-weight:500}
 nav button.on{color:#0f4fa8;border-top-color:#0f4fa8;font-weight:700}
 nav svg{width:24px;height:24px}
-dialog{border:0;border-radius:12px;width:90%;max-width:400px}
 @media print{header,nav,section>*:not(#pdf){display:none!important}#pdf{display:block!important}}
 #pdf{display:none}
 #bar{position:fixed;top:0;left:0;height:3px;width:0;background:#fff;z-index:30;opacity:0;pointer-events:none}
 #toast{position:fixed;left:12px;right:12px;top:66px;z-index:40;background:#172b4d;color:#fff;padding:10px 12px;border-radius:8px;font-size:14px;display:none}
 #login{position:fixed;inset:0;z-index:20;background:#f3f6fb;display:flex;align-items:center;justify-content:center;padding:16px}
-#login[hidden]{display:none}
 #login .card{width:100%;max-width:360px}
 button:disabled{opacity:.55;cursor:default}
 </style>
@@ -58,7 +57,7 @@ button:disabled{opacity:.55;cursor:default}
       <input id="dPerson" list="people" placeholder="Who?">
       <input id="dDue" type="datetime-local">
       <select id="dRepeat"><option value="">One-time task</option><option value="daily">Continuous: report every day</option></select>
-      <button class="wa" onclick="sendTask()">Send on WhatsApp</button>
+      <button class="wa" onclick="sendTask()">Save and send on WhatsApp</button>
     </div>
   </div>
   <div id="briefBox"></div>
@@ -73,8 +72,7 @@ button:disabled{opacity:.55;cursor:default}
     <input id="mReason" placeholder="What is it for?">
     <select id="mReturns"><option value="yes">It must be paid back</option><option value="no">Not coming back</option></select>
     <label>Pay back by <input id="mDue" type="date"></label>
-    <button onclick="addMoney(false)">Save</button>
-    <button class="wa" onclick="addMoney(true)">Save and tell them on WhatsApp</button>
+    <button class="wa" onclick="addMoney()">Save and send on WhatsApp</button>
   </div>
   <button class="alt" data-i="speaker" onclick="report()">Generate report</button>
   <div id="reportBox"></div>
@@ -102,9 +100,14 @@ button:disabled{opacity:.55;cursor:default}
     <button onclick="saveSettings()">Save settings</button>
   </div>
   <div class="card">
+    <label>Voice <select id="voice" onchange="chooseVoice()"></select></label>
+    <button class="alt" data-i="speaker" onclick="testVoice()">Test voice</button>
+  </div>
+  <div class="card">
     <button onclick="importContacts()">Import from phone contacts</button>
     <input id="cName" placeholder="Name"><input id="cPhone" type="tel" placeholder="Phone">
-    <button class="alt" onclick="addContact(v('cName'),v('cPhone'))">Add worker</button>
+    <button class="alt" id="cSave" onclick="saveContact()">Add worker</button>
+    <button class="alt" id="cCancel" onclick="clearContact()" hidden>Cancel editing</button>
   </div>
   <div class="card">
     <b>Login details</b>
@@ -118,7 +121,6 @@ button:disabled{opacity:.55;cursor:default}
 </section>
 </main>
 <datalist id="people"></datalist>
-<dialog id="sent"><p id="sentText"></p><button onclick="confirmSent(true)">Yes, I sent it</button><button class="alt" onclick="confirmSent(false)">No, cancel</button></dialog>
 <nav></nav>
 
 <script>
@@ -131,9 +133,28 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const when = ms => ms ? new Date(+ms).toLocaleString([], {weekday:'short', day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'}) : 'no time set';
 // Paste your Apps Script web app URL (ends in /exec) here
 const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbz0mk1SgFB8p3j2mPf0PVzRta1CtPUnd95cIcv1ovsuHGoCdrqkOJeAQa96BsSOTnH0/exec';
-let db = {tasks:[], money:[], projects:[], expenses:[], contacts:[]}, cfg = store('cfg') || {cc:'263'}, announced = new Set(), rec, sendLock = false, inflight = 0, chain = Promise.resolve(), barT, endT, toastT;
+let db = {tasks:[], money:[], projects:[], expenses:[], contacts:[]}, cfg = {cc:'263'}, announced = new Set(), rec, sendLock = false, flushing = false, editing = null, inflight = 0, chain = Promise.resolve(), barT, endT, toastT;
 // One id per form until it saves successfully, so a retry updates the same row instead of adding another
 const keys = {}, key = k => keys[k] ||= uid(), used = k => delete keys[k];
+
+// ---------- Login session, kept in IndexedDB ----------
+async function idb(mode, action) {
+  const dbx = await new Promise((res, rej) => {
+    const q = indexedDB.open('myAssistant', 1);
+    q.onupgradeneeded = () => q.result.createObjectStore('kv');
+    q.onsuccess = () => res(q.result);
+    q.onerror = () => rej(q.error);
+  });
+  return new Promise((res, rej) => {
+    const tx = dbx.transaction('kv', mode), q = action(tx.objectStore('kv'));
+    tx.oncomplete = () => { dbx.close(); res(q.result); };
+    tx.onerror = tx.onabort = () => { dbx.close(); rej(tx.error); };
+  });
+}
+async function saveCfg() {
+  try { await idb('readwrite', s => s.put(cfg, 'cfg')); return true; }
+  catch (e) { toast('This browser could not keep your login.'); return false; }
+}
 
 [['tasks','tasks','Tasks'],['accounts','money','Accounting'],['projects','folder','Projects'],['settings','sliders','Settings']].forEach(([id, ic, name], i) => {
   const b = document.createElement('button');
@@ -166,7 +187,7 @@ function bar(on) {
 // While a request is running, every button except the tabs is disabled
 function setBusy(on) {
   document.body.classList.toggle('busy', on);
-  document.querySelectorAll('main button, dialog button, #login button').forEach(b => b.disabled = on);
+  document.querySelectorAll('main button, #login button').forEach(b => b.disabled = on);
 }
 document.addEventListener('click', e => {
   if (inflight && e.target.closest('button') && !e.target.closest('nav')) { e.preventDefault(); e.stopImmediatePropagation(); }
@@ -179,7 +200,7 @@ function api(action, data, quiet) {
     if (!cfg.token && action !== 'login') return showLogin();
     try {
       const r = await (await fetch(WEB_APP_URL, {method:'POST', body: JSON.stringify({token:cfg.token, action, data})})).json();
-      if (r.error === 'Login required') { cfg.token = ''; store('cfg', cfg); return showLogin(); }
+      if (r.error === 'Login required') { cfg.token = ''; await saveCfg(); return showLogin(); }
       if (r.error) throw new Error(r.error);
       if (r.tasks) { db = r; render(); }
       return r;
@@ -192,7 +213,24 @@ function api(action, data, quiet) {
 }
 const save = (tab, row) => api('save', {tab, row});
 const batch = writes => api('batch', {writes});
-function say(t) { speechSynthesis.cancel(); [].concat(t).forEach(x => speechSynthesis.speak(new SpeechSynthesisUtterance(x))); }
+
+// ---------- Voice ----------
+function say(t) {
+  speechSynthesis.cancel();
+  const voice = speechSynthesis.getVoices().find(x => x.voiceURI === cfg.voice);
+  [].concat(t).forEach(x => {
+    const u = new SpeechSynthesisUtterance(x);
+    if (voice) { u.voice = voice; u.lang = voice.lang; }
+    speechSynthesis.speak(u);
+  });
+}
+function fillVoices() {
+  const list = speechSynthesis.getVoices();
+  $('voice').innerHTML = '<option value="">Phone default voice</option>' + list.map(x => `<option value="${esc(x.voiceURI)}">${esc(x.name)} (${esc(x.lang)})</option>`).join('');
+  $('voice').value = list.some(x => x.voiceURI === cfg.voice) ? cfg.voice : '';
+}
+function chooseVoice() { cfg.voice = $('voice').value; saveCfg(); testVoice(); }
+const testVoice = () => say('Hello. This is how I will sound.');
 
 const contact = name => db.contacts.find(c => c.name.toLowerCase() === name.toLowerCase())
   || db.contacts.find(c => name && c.name.toLowerCase().includes(name.toLowerCase()));
@@ -200,6 +238,38 @@ function wa(phone, text) {
   let n = String(phone).replace(/\D/g, '');
   if (n.startsWith('00')) n = n.slice(2); else if (n.startsWith('0')) n = cfg.cc + n.slice(1);
   window.open(`https://wa.me/${n}?text=${encodeURIComponent(text)}`, '_blank');
+}
+
+// ---------- Save and send ----------
+// The entry is kept on the phone until the sheet confirms it, so switching to WhatsApp cannot lose it
+function saveAndSend(tab, row, k, message) {
+  const box = store('outbox') || {};
+  const prev = Object.values(box).find(i => i.k === k);
+  row.id = prev ? prev.row.id : uid();
+  box[row.id] = {tab, row, k};
+  store('outbox', box);
+  wa(row.phone, message); // opened first, while the tap still counts
+  flush();
+}
+async function flush() {
+  if (flushing || !cfg.token) return;
+  flushing = true;
+  try {
+    for (const item of Object.values(store('outbox') || {})) {
+      if (!(await save(item.tab, item.row))) continue;
+      const box = store('outbox') || {};
+      delete box[item.row.id];
+      store('outbox', box);
+      saved(item);
+    }
+  } finally { flushing = false; }
+}
+function saved({tab, row}) {
+  if (tab === 'tasks' && v('dTitle') === row.title) {
+    $('draft').hidden = true; $('dTitle').value = $('text').value = '';
+  }
+  if (tab === 'money' && v('mAmount') === row.amount && v('mReason') === row.reason)
+    ['mPerson','mAmount','mReason','mDue'].forEach(i => $(i).value = '');
 }
 
 async function parse(input) {
@@ -246,20 +316,9 @@ function sendTask() {
   const c = contact(v('dPerson')), title = v('dTitle'), due = v('dDue') ? new Date(v('dDue')).getTime() : '';
   if (!c || !title) return toast('Enter the task and choose a saved worker.');
   if (sendLock) return; sendLock = true; setTimeout(() => sendLock = false, 3000);
-  const prev = store('pending'), row = {id: prev && prev.title === title && prev.person === c.name ? prev.id : uid(), title, person:c.name, phone:c.phone, due, repeat: v('dRepeat'), dueText: v('dRepeat') ? 'daily by ' + clock(due) : due ? when(due) : '', status:'assigned', created:new Date().toISOString()};
-  store('pending', row);
-  wa(c.phone, `Hi ${c.name}, ${title}${row.repeat ? '. Please send me a report every day by ' + clock(due) : due ? '. Please finish by ' + when(due) : ''}.`);
-}
-function askSent() {
-  const p = store('pending');
-  if (p && !inflight && !$('sent').open) { $('sentText').textContent = `Did you send "${p.title}" to ${p.person}?`; $('sent').showModal(); }
-}
-async function confirmSent(yes) {
-  const p = store('pending');
-  $('sent').close();
-  if (yes && !(await save('tasks', p))) return;
-  store('pending', null);
-  if (yes) { $('draft').hidden = true; $('text').value = ''; say(`Task assigned to ${p.person}.`); }
+  const row = {title, person:c.name, phone:c.phone, due, repeat: v('dRepeat'), dueText: v('dRepeat') ? 'daily by ' + clock(due) : due ? when(due) : '', status:'assigned', created:new Date().toISOString()};
+  saveAndSend('tasks', row, 'task|' + c.name + '|' + title,
+    `Hi ${c.name}, ${title}${row.repeat ? '. Please send me a report every day by ' + clock(due) : due ? '. Please finish by ' + when(due) : ''}.`);
 }
 const done = id => { const t = db.tasks.find(t => t.id === id); $('briefBox').innerHTML = ''; return t && save('tasks', {...t, status:'done'}); };
 function follow(id) {
@@ -294,7 +353,7 @@ function remind(id) {
 const owing = () => db.money.filter(m => m.returns === 'yes' && m.status !== 'done');
 const left = d => {
   if (!d) return 'no return date';
-  const n = Math.round((new Date(d + 'T00:00') - new Date().setHours(0,0,0,0)) / 864e5);
+  const n = daysTo(d);
   return n < 0 ? `${-n} days overdue` : n ? `${n} days left` : 'due today';
 };
 const owed = m => m.type === 'give' ? `${m.person} owes you $${m.amount}` : `You owe ${m.person} $${m.amount}`;
@@ -314,10 +373,10 @@ function brief() {
 }
 const total = type => owing().filter(m => m.type === type).reduce((s, m) => s + +m.amount, 0).toFixed(2);
 function report() {
-  const today = db.money.filter(m => new Date(m.created).toDateString() === new Date().toDateString());
+  const todays = db.money.filter(m => new Date(m.created).toDateString() === new Date().toDateString());
   const lines = [
-    today.length ? 'Today:' : 'No money recorded today.',
-    ...today.map(m => `You ${m.type === 'give' ? 'gave' : 'took'} $${m.amount} ${m.type === 'give' ? 'to' : 'from'} ${m.person} for ${m.reason}.`),
+    todays.length ? 'Today:' : 'No money recorded today.',
+    ...todays.map(m => `You ${m.type === 'give' ? 'gave' : 'took'} $${m.amount} ${m.type === 'give' ? 'to' : 'from'} ${m.person} for ${m.reason}.`),
     'Outstanding:',
     ...owing().map(m => `${owed(m)}, ${left(m.due)}.`),
     `Total owed to you: $${total('give')}. Total you owe: $${total('take')}.`,
@@ -328,13 +387,14 @@ function report() {
   say(lines);
 }
 
-async function addMoney(send) {
-  const c = contact(v('mPerson')), person = c?.name || v('mPerson'), amount = v('mAmount');
-  if (!person || !(amount > 0)) return toast('Enter the person and amount.');
-  if (send && !c) return toast('Save this person in Settings first.');
-  const m = {id:key('money'), type:v('mType'), person, phone:c?.phone || '', amount, reason:v('mReason'), returns:v('mReturns'), due:v('mReturns') === 'yes' ? v('mDue') : '', status:'open', created:new Date().toISOString()};
-  if (send) wa(m.phone, `Hi ${person}, ${m.type === 'give' ? 'I have given you' : 'I have received from you'} $${amount} for ${m.reason}.${m.due ? ' To be paid back by ' + m.due + '.' : ''}`);
-  if (await save('money', m)) { used('money'); ['mPerson','mAmount','mReason','mDue'].forEach(i => $(i).value = ''); }
+function addMoney() {
+  const c = contact(v('mPerson')), amount = v('mAmount');
+  if (!v('mPerson') || !(amount > 0)) return toast('Enter the person and amount.');
+  if (!c) return toast('Save this person in Settings first.');
+  if (sendLock) return; sendLock = true; setTimeout(() => sendLock = false, 3000);
+  const m = {type:v('mType'), person:c.name, phone:c.phone, amount, reason:v('mReason'), returns:v('mReturns'), due:v('mReturns') === 'yes' ? v('mDue') : '', status:'open', created:new Date().toISOString()};
+  saveAndSend('money', m, ['money', m.type, m.person, amount, m.reason].join('|'),
+    `Hi ${m.person}, ${m.type === 'give' ? 'I have given you' : 'I have received from you'} $${amount} for ${m.reason}.${m.due ? ' To be paid back by ' + m.due + '.' : ''}`);
 }
 const settle = id => confirm('Mark as fully paid back?') && save('money', {...db.money.find(m => m.id === id), status:'done'});
 
@@ -352,28 +412,53 @@ function billText() {
 }
 function pdf() { $('pdf').textContent = billText(); window.print(); }
 
+// ---------- Contacts ----------
 const digits = p => String(p).replace(/\D/g, '');
-// Same name or same number means the same person, so importing twice never duplicates
-function contactRow(name, phone) {
-  const old = db.contacts.find(c => c.name.toLowerCase() === name.toLowerCase() || digits(c.phone) === digits(phone));
-  return {id: old?.id || key('c:' + name.toLowerCase()), name, phone};
+const match = (name, phone) => c => c.name.toLowerCase() === name.toLowerCase() || digits(c.phone) === digits(phone);
+function editContact(id) {
+  const c = db.contacts.find(c => c.id === id);
+  editing = id;
+  $('cName').value = c.name; $('cPhone').value = c.phone;
+  $('cSave').textContent = 'Save changes'; $('cCancel').hidden = false;
+  $('cName').scrollIntoView({block:'center'}); $('cName').focus();
 }
-async function addContact(name, phone) {
-  if (!name || !phone) return;
-  if (await save('contacts', contactRow(name, phone))) $('cName').value = $('cPhone').value = '';
+function clearContact() {
+  editing = null;
+  $('cName').value = $('cPhone').value = '';
+  $('cSave').textContent = 'Add worker'; $('cCancel').hidden = true;
+}
+// Adds or edits a contact, and carries a new name or number into their tasks and money records
+async function saveContact() {
+  const name = v('cName'), phone = v('cPhone');
+  if (!name || !phone) return toast('Enter the name and phone number.');
+  if (editing && db.contacts.some(c => c.id !== editing && match(name, phone)(c))) return toast('Another contact already has that name or number.');
+  const old = editing ? db.contacts.find(c => c.id === editing) : db.contacts.find(match(name, phone));
+  const k = 'c:' + name.toLowerCase();
+  const writes = [{tab:'contacts', row:{id: old?.id || key(k), name, phone}}];
+  if (old) ['tasks','money'].forEach(tab => db[tab].filter(r => r.person === old.name)
+    .forEach(r => writes.push({tab, row:{...r, person:name, phone}})));
+  if (await batch(writes)) { used(k); clearContact(); }
 }
 async function importContacts() {
   if (!navigator.contacts?.select) return toast('This browser cannot open your contacts. Use Chrome on Android, or add workers by hand.');
   try {
     const rows = new Map();
-    for (const c of await navigator.contacts.select(['name','tel'], {multiple:true}))
-      if (c.name?.[0] && c.tel?.[0]) { const r = contactRow(c.name[0], c.tel[0]); rows.set(r.id, r); }
-    if (rows.size) await batch([...rows.values()].map(row => ({tab:'contacts', row})));
+    for (const c of await navigator.contacts.select(['name','tel'], {multiple:true})) {
+      if (!c.name?.[0] || !c.tel?.[0]) continue;
+      const phone = c.tel[0];
+      // Someone already saved keeps the name you gave them
+      if (db.contacts.some(x => digits(x.phone) === digits(phone))) continue;
+      const old = db.contacts.find(match(c.name[0], phone));
+      const id = old?.id || key('c:' + c.name[0].toLowerCase());
+      rows.set(id, {id, name:c.name[0], phone});
+    }
+    if (rows.size && await batch([...rows.values()].map(row => ({tab:'contacts', row}))))
+      rows.forEach(r => used('c:' + r.name.toLowerCase()));
   } catch (e) { toast('Import did not finish: ' + e.message); }
 }
 function saveSettings() {
   cfg = {...cfg, cc:v('cc') || '263'};
-  store('cfg', cfg); api('all');
+  saveCfg(); api('all');
 }
 
 // Lists show 5 items, then 5 more as you scroll
@@ -395,30 +480,34 @@ function render() {
   if (db.projects.some(p => p.id === sel)) $('pick').value = sel;
   $('bill').innerHTML = `<b>Total invested: $${spent().reduce((s, e) => s + +e.amount, 0).toFixed(2)}</b>` + page('bill' + v('pick'), spent().reverse(), e => `<div>${esc(e.item)}: $${esc(e.amount)}</div>`);
   $('people').innerHTML = db.contacts.map(c => `<option value="${esc(c.name)}">`).join('');
-  $('contactList').innerHTML = page('contacts', db.contacts, c => `<div class="card">${esc(c.name)}, ${esc(c.phone)}</div>`);
+  $('contactList').innerHTML = page('contacts', db.contacts, c => `<div class="card">${esc(c.name)}, ${esc(c.phone)}<button class="alt" onclick="editContact('${esc(c.id)}')">Edit</button></div>`);
 }
 
 document.querySelectorAll('[data-i]').forEach(b => b.insertAdjacentHTML('afterbegin', icon(b.dataset.i)));
 
 // Check the sheet every minute and speak up about newly overdue tasks
 async function poll() {
-  if (!cfg.token || inflight || !(await api('all', {ver: db.ver}, true))) return;
+  if (!cfg.token || inflight) return;
+  await flush();
+  if (!(await api('all', {ver: db.ver}, true))) return;
   render();
   const fresh = open().filter(t => late(t) && !announced.has(t.id + today()));
   fresh.forEach(t => announced.add(t.id + today()));
   if (fresh.length) say(fresh.map(t => t.repeat ? `Did ${t.person} give you today's report on ${t.title}?` : `Follow up with ${t.person}. Was this completed: ${t.title}?`).join(' '));
 }
-$('cc').value = cfg.cc || ''; $('sUser').value = cfg.user || '';
-document.addEventListener('visibilitychange', () => document.hidden || askSent());
+document.addEventListener('visibilitychange', () => document.hidden || flush());
 // Browsers only allow speech after a tap, so greet on the first one
 function showLogin() { $('login').hidden = false; $('lUser').focus(); }
-function start() {
-  api('all').then(r => { if (r) document.addEventListener('click', e => { if (!e.target.closest('button')) brief(); else if (e.target.closest('nav')) brief(); open().filter(late).forEach(t => announced.add(t.id + today())); }, {once:true}); });
+async function start() {
+  const r = await api('all');
+  if (!r) return;
+  document.addEventListener('click', e => { if (!e.target.closest('button') || e.target.closest('nav')) brief(); open().filter(late).forEach(t => announced.add(t.id + today())); }, {once:true});
+  flush();
 }
 async function login() {
   const r = await api('login', {user:v('lUser'), pass:$('lPass').value});
   if (!r?.token) return;
-  cfg = {...cfg, token:r.token, user:r.user}; store('cfg', cfg);
+  cfg = {...cfg, token:r.token, user:r.user}; await saveCfg();
   $('lPass').value = ''; $('sUser').value = r.user; $('login').hidden = true;
   start();
 }
@@ -426,17 +515,28 @@ async function changeCreds() {
   if (!$('sOld').value) return toast('Enter your current password.');
   const r = await api('creds', {pass:$('sOld').value, user:v('sUser'), newPass:$('sNew').value});
   if (!r?.token) return;
-  cfg = {...cfg, token:r.token, user:r.user}; store('cfg', cfg);
+  cfg = {...cfg, token:r.token, user:r.user}; await saveCfg();
   $('sOld').value = $('sNew').value = ''; $('sUser').value = r.user;
   toast('Login details changed.');
 }
 async function logout() {
   await api('logout', {}, true);
-  cfg = {...cfg, token:''}; store('cfg', cfg);
+  cfg = {...cfg, token:''}; await saveCfg();
   db = {tasks:[], money:[], projects:[], expenses:[], contacts:[]}; render(); showLogin();
 }
-if (cfg.token) start(); else showLogin();
-askSent();
+async function init() {
+  let kept;
+  try { kept = await idb('readonly', s => s.get('cfg')); } catch (e) {}
+  const old = store('cfg'); // login saved by the previous version
+  cfg = kept || old || cfg;
+  if (old && await saveCfg()) localStorage.removeItem('cfg');
+  navigator.storage?.persist?.(); // ask the browser not to clear it to free space
+  $('cc').value = cfg.cc || ''; $('sUser').value = cfg.user || '';
+  speechSynthesis.onvoiceschanged = fillVoices; // voices load a moment after the page
+  fillVoices();
+  if (cfg.token) start(); else showLogin();
+}
+init();
 setInterval(poll, 60000);
 </script>
 </body>
