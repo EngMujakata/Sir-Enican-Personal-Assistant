@@ -347,8 +347,15 @@ async function mark(id, received) {
 const daysTo = d => Math.round((new Date(d + 'T00:00') - new Date().setHours(0,0,0,0)) / 864e5);
 function remind(id) {
   const m = db.money.find(m => m.id === id);
-  wa(m.phone, m.type === 'give' ? `Hi ${m.person}, a reminder about the $${m.amount} for ${m.reason}, to be paid back by ${m.due || 'an agreed date'}.`
-    : `Hi ${m.person}, about the $${m.amount} I owe you for ${m.reason}.`);
+  // Older records may have no number, so fall back to the saved contact
+  const phone = contact(m.person)?.phone || m.phone;
+  if (!phone) return toast('Save this person in Settings first.');
+  const date = m.due && new Date(m.due + 'T00:00').toLocaleDateString('en-GB', {weekday:'long', day:'numeric', month:'long', year:'numeric'});
+  const past = m.due && daysTo(m.due) < 0;
+  const why = m.reason ? ` for ${m.reason}` : '';
+  wa(phone, m.type === 'give'
+    ? `Hi ${m.person}, a reminder that the $${m.amount} you got from me${why} ${date ? (past ? 'was' : 'is') + ' due on ' + date : 'still needs to be paid back'}.`
+    : `Hi ${m.person}, about the $${m.amount} I owe you${why}${date ? (past ? ', which was' : ', which is') + ' due on ' + date : ''}.`);
 }
 const owing = () => db.money.filter(m => m.returns === 'yes' && m.status !== 'done');
 const left = d => {
@@ -365,7 +372,7 @@ function brief() {
     call: `follow('${esc(t.id)}')`, can: true }));
   const money = owing().filter(m => m.due && daysTo(m.due) <= 7).sort((a, b) => a.due.localeCompare(b.due)).map(m => ({
     text: `${m.type === 'give' ? 'Follow up ' + m.person + ', who owes you' : 'Pay ' + m.person + ', you owe'} $${m.amount} for ${m.reason}, ${left(m.due)}.`,
-    call: `remind('${esc(m.id)}')`, can: m.phone }));
+    call: `remind('${esc(m.id)}')`, can: true }));
   const items = [...tasks, ...money];
   const intro = `You have ${tasks.length} task follow ups and ${money.length} money follow ups this week.`;
   $('briefBox').innerHTML = `<div class="card"><b>${intro}</b>${items.map(i => `<p>${esc(i.text)}</p>${i.can ? `<button class="alt" onclick="${i.call}">Follow up on WhatsApp</button>` : ''}`).join('')}</div>`;
@@ -474,7 +481,7 @@ addEventListener('scroll', () => {
 
 function render() {
   $('taskList').innerHTML = page('tasks', open(), t => `<div class="card ${late(t) ? 'late' : ''}"><b>${esc(t.title)}</b><br>${esc(t.person)}, ${status(t)}${t.repeat ? `<div class="row"><button class="alt" onclick="mark('${esc(t.id)}','yes')">Received</button><button class="alt" onclick="mark('${esc(t.id)}','no')">Not received</button></div>` : ''}<div class="row"><button class="wa" onclick="follow('${esc(t.id)}')">Follow up</button><button class="alt" onclick="done('${esc(t.id)}')">${icon('check')}${t.repeat ? 'End task' : 'Done'}</button></div></div>`) || '<p>No pending tasks.</p>';
-  $('moneyList').innerHTML = [['give','Debtors (owe you)'],['take','Creditors (you owe)']].map(([type, h]) => `<h3>${h}</h3>` + page(type, owing().filter(m => m.type === type), m => `<div class="card">${esc(owed(m))}<br>${esc(m.reason)}, ${left(m.due)}<button class="alt" onclick="settle('${esc(m.id)}')">${icon('check')}Paid back</button></div>`)).join('');
+  $('moneyList').innerHTML = [['give','Debtors (owe you)'],['take','Creditors (you owe)']].map(([type, h]) => `<h3>${h}</h3>` + page(type, owing().filter(m => m.type === type), m => `<div class="card">${esc(owed(m))}<br>${esc(m.reason)}, ${left(m.due)}<div class="row"><button class="wa" onclick="remind('${esc(m.id)}')">Follow up</button><button class="alt" onclick="settle('${esc(m.id)}')">${icon('check')}Paid back</button></div></div>`)).join('');
   const sel = v('pick');
   $('pick').innerHTML = db.projects.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
   if (db.projects.some(p => p.id === sel)) $('pick').value = sel;
