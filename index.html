@@ -37,7 +37,7 @@ button.wa{background:var(--green);border-color:var(--green)}
 #totals{display:flex;gap:10px;margin-bottom:12px}
 #totals div{flex:1;background:#fff;border:1px solid var(--line);border-radius:18px;padding:14px 16px;color:var(--mute);font-size:13px}
 #totals b{display:block;font-size:24px;color:var(--green);font-variant-numeric:tabular-nums}
-#totals div+div b{color:var(--red)}
+#totals div.take b{color:var(--red)}
 .avatar{width:42px;height:42px;flex:none;border-radius:50%;background:var(--tint);color:var(--blue);display:grid;place-items:center;font-weight:800}
 .who{flex:1;min-width:0}.who .meta{margin:0}
 .top button{width:auto;margin:0;min-height:40px}
@@ -55,6 +55,9 @@ nav button.on{color:var(--blue);font-weight:800}nav button.on svg{background:var
 #toast{position:fixed;left:14px;right:14px;bottom:96px;max-width:570px;margin:auto;z-index:40;background:var(--ink);color:#fff;padding:13px 16px;border-radius:14px;font-size:14px;display:none}
 #login{position:fixed;inset:0;z-index:20;background:linear-gradient(var(--blue) 0 42%,var(--bg) 42%);display:flex;align-items:center;justify-content:center;padding:20px}
 #login .card{width:100%;max-width:360px;padding:24px}
+#wave{position:fixed;left:14px;right:14px;bottom:96px;max-width:570px;margin:auto;z-index:35;background:var(--ink);color:#fff;border-radius:18px;padding:12px;text-align:center;cursor:pointer}
+#wave span{display:flex;align-items:center;justify-content:center;gap:4px;height:46px}
+#wave i{width:5px;height:6px;border-radius:3px;background:#7fd1ff}
 @media(prefers-reduced-motion:reduce){button{transition:none}}
 </style>
 </head>
@@ -124,7 +127,9 @@ nav button.on{color:var(--blue);font-weight:800}nav button.on svg{background:var
     <button onclick="saveSettings()">Save settings</button>
   </div>
   <div class="card">
-    <label>Voice <select id="voice" onchange="chooseVoice()"></select></label>
+    <label>Your name <input id="uName" placeholder="Tadiwa" onchange="saveVoice()"></label>
+    <label>Voice <select id="voiceOn" onchange="saveVoice()"><option value="">On</option><option value="off">Off</option></select></label>
+    <label>Voice type <select id="voice" onchange="saveVoice();testVoice()"></select></label>
     <button class="alt" data-i="speaker" onclick="testVoice()">Test voice</button>
   </div>
   <div class="card">
@@ -145,6 +150,7 @@ nav button.on{color:var(--blue);font-weight:800}nav button.on svg{background:var
 </section>
 </main>
 <datalist id="people"></datalist>
+<div id="wave" hidden onclick="waveTap()"><span></span><small id="waveLabel"></small></div>
 <nav></nav>
 
 <script>
@@ -238,23 +244,68 @@ function api(action, data, quiet) {
 const save = (tab, row) => api('save', {tab, row});
 const batch = writes => api('batch', {writes});
 
-// ---------- Voice ----------
-function say(t) {
+// ---------- Voice and sound waves ----------
+const VOICES = {Sulafat:'Warm', Achird:'Friendly', Aoede:'Breezy', Algieba:'Smooth', Vindemiatrix:'Gentle', Kore:'Firm', Puck:'Upbeat', Charon:'Informative'};
+let actx, playing, waveFrame, speakNo = 0;
+function audio() {
+  actx ||= new (window.AudioContext || window.webkitAudioContext)();
+  if (actx.state === 'suspended') actx.resume();
+  return actx;
+}
+document.addEventListener('pointerdown', audio); // phones only allow sound after a touch
+function wave(analyser, label) {
+  cancelAnimationFrame(waveFrame);
+  $('wave').hidden = !analyser;
+  if (!analyser) return;
+  $('waveLabel').textContent = label;
+  const data = new Uint8Array(analyser.frequencyBinCount), bars = $('wave').querySelectorAll('i');
+  (function draw() {
+    analyser.getByteFrequencyData(data);
+    bars.forEach((b, i) => b.style.height = 6 + data[1 + Math.abs(i - 12)] / 255 * 40 + 'px');
+    waveFrame = requestAnimationFrame(draw);
+  })();
+}
+function hush() {
+  speakNo++;
   speechSynthesis.cancel();
-  const voice = speechSynthesis.getVoices().find(x => x.voiceURI === cfg.voice);
-  [].concat(t).forEach(x => {
-    const u = new SpeechSynthesisUtterance(x);
-    if (voice) { u.voice = voice; u.lang = voice.lang; }
-    speechSynthesis.speak(u);
-  });
+  if (playing) { playing.onended = null; playing.stop(); playing = null; wave(); }
 }
-function fillVoices() {
-  const list = speechSynthesis.getVoices();
-  $('voice').innerHTML = '<option value="">Phone default voice</option>' + list.map(x => `<option value="${esc(x.voiceURI)}">${esc(x.name)} (${esc(x.lang)})</option>`).join('');
-  $('voice').value = list.some(x => x.voiceURI === cfg.voice) ? cfg.voice : '';
+function waveTap() { rec?.state === 'recording' ? rec.stop() : hush(); }
+async function say(t) {
+  if (rec?.state === 'recording') return;
+  hush();
+  if (cfg.mute) return;
+  const no = speakNo, text = [].concat(t).join(' ');
+  if (cfg.voice !== 'phone' && cfg.token) {
+    try {
+      const voice = VOICES[cfg.voice] ? cfg.voice : 'Sulafat';
+      const r = await (await fetch(WEB_APP_URL, {method:'POST', body: JSON.stringify({token:cfg.token, action:'tts', data:{text, voice}})})).json();
+      if (no !== speakNo) return;
+      if (!r.audio) throw new Error(r.error);
+      const sound = await audio().decodeAudioData(Uint8Array.from(atob(r.audio), c => c.charCodeAt(0)).buffer);
+      if (no !== speakNo) return;
+      const src = actx.createBufferSource(), an = actx.createAnalyser();
+      an.fftSize = 64; src.buffer = sound;
+      src.connect(an); an.connect(actx.destination);
+      src.onended = () => { playing = null; wave(); };
+      playing = src; src.start(); wave(an, 'Speaking, tap to stop');
+      return;
+    } catch (e) {
+      if (no !== speakNo) return;
+      toast('Natural voice unavailable, using the phone voice. ' + e.message);
+    }
+  }
+  speechSynthesis.speak(new SpeechSynthesisUtterance(text));
 }
-function chooseVoice() { cfg.voice = $('voice').value; saveCfg(); testVoice(); }
-const testVoice = () => say('Hello. This is how I will sound.');
+const testVoice = () => say(greeting() + ' This is how I will sound.');
+function saveVoice() {
+  cfg = {...cfg, name:v('uName'), mute:$('voiceOn').value === 'off', voice:$('voice').value};
+  saveCfg(); if (cfg.mute) hush();
+}
+function greeting() {
+  const n = cfg.name || (cfg.user !== 'admin' && cfg.user) || '';
+  return n ? `Good day, ${n[0].toUpperCase() + n.slice(1)}.` : 'Good day.';
+}
 
 const contact = name => db.contacts.find(c => c.name.toLowerCase() === name.toLowerCase())
   || db.contacts.find(c => name && c.name.toLowerCase().includes(name.toLowerCase()));
@@ -322,16 +373,21 @@ async function record() {
   if (rec?.state === 'recording') return rec.stop();
   try {
     const stream = await navigator.mediaDevices.getUserMedia({audio:true}), chunks = [];
+    hush();
     rec = new MediaRecorder(stream);
+    const an = audio().createAnalyser();
+    an.fftSize = 64; actx.createMediaStreamSource(stream).connect(an);
     rec.ondataavailable = e => chunks.push(e.data);
     rec.onstop = () => {
       stream.getTracks().forEach(t => t.stop());
+      wave();
       $('mic').innerHTML = icon('mic') + 'Record';
       const f = new FileReader(), mime = rec.mimeType.split(';')[0];
       f.onload = () => parse({audio: f.result.split(',')[1], mime});
       f.readAsDataURL(new Blob(chunks, {type: mime}));
     };
     rec.start();
+    wave(an, 'Listening, tap to stop');
     $('mic').innerHTML = icon('stop') + 'Stop';
   } catch (e) { toast('Allow microphone access to record.'); }
 }
@@ -342,7 +398,7 @@ function sendTask() {
   if (sendLock) return; sendLock = true; setTimeout(() => sendLock = false, 3000);
   const row = {title, person:c.name, phone:c.phone, due, repeat: v('dRepeat'), dueText: v('dRepeat') ? 'daily by ' + clock(due) : due ? when(due) : '', status:'assigned', created:new Date().toISOString()};
   saveAndSend('tasks', row, 'task|' + c.name + '|' + title,
-    `Hi ${c.name}, ${title}${row.repeat ? '. Please send me a report every day by ' + clock(due) : due ? '. Please finish by ' + when(due) : ''}.`);
+    `Hi ${c.name}, ${title.replace(/^Please/, 'please').replace(/[.!]+$/, '')}${row.repeat ? '. Please send me a report every day by ' + clock(due) : due ? '. Please finish by ' + when(due) : ''}.`);
 }
 const done = id => { const t = db.tasks.find(t => t.id === id); $('briefBox').innerHTML = ''; return t && save('tasks', {...t, status:'done'}); };
 function follow(id) {
@@ -398,22 +454,23 @@ function brief() {
     text: `${m.type === 'give' ? 'Follow up ' + m.person + ', who owes you' : 'Pay ' + m.person + ', you owe'} $${m.amount} for ${m.reason}, ${left(m.due)}.`,
     call: `remind('${esc(m.id)}')`, can: true }));
   const items = [...tasks, ...money];
-  const intro = `You have ${tasks.length} task follow ups and ${money.length} money follow ups this week.`;
-  $('briefBox').innerHTML = `<div class="card"><b>${intro}</b>${items.map(i => `<p>${esc(i.text)}</p>${i.can ? `<button class="alt" onclick="${i.call}">Follow up on WhatsApp</button>` : ''}`).join('')}</div>`;
+  const count = (n, what) => n ? `${n} ${what} follow up${n > 1 ? 's' : ''}` : '';
+  const parts = [count(tasks.length, 'task'), count(money.length, 'money')].filter(Boolean);
+  const none = open().length ? 'Nothing needs a follow up right now.' : 'You have no pending tasks.';
+  const intro = `${greeting()} ${parts.length ? `You have ${parts.join(' and ')} this week.` : none}`;
+  $('briefBox').innerHTML = `<div class="card"><b>${esc(intro)}</b>${items.map(i => `<p>${esc(i.text)}</p>${i.can ? `<button class="alt" onclick="${i.call}">Follow up on WhatsApp</button>` : ''}`).join('')}</div>`;
   say([intro, ...items.map(i => i.text)]);
 }
 const total = type => owing().filter(m => m.type === type).reduce((s, m) => s + +m.amount, 0).toFixed(2);
 function report() {
   const todays = db.money.filter(m => new Date(m.created).toDateString() === new Date().toDateString());
-  const lines = [
-    todays.length ? 'Today:' : 'No money recorded today.',
-    ...todays.map(m => `You ${m.type === 'give' ? 'gave' : 'took'} $${m.amount} ${m.type === 'give' ? 'to' : 'from'} ${m.person} for ${m.reason}.`),
-    'Outstanding:',
-    ...owing().map(m => `${owed(m)}, ${left(m.due)}.`),
-    `Total owed to you: $${total('give')}. Total you owe: $${total('take')}.`,
-    `Pending tasks: ${open().length}.`,
-    ...open().map(t => `${t.person}: ${t.title}, ${status(t)}.`)
-  ];
+  const lines = [];
+  if (todays.length) lines.push('Today:', ...todays.map(m => `You ${m.type === 'give' ? 'gave' : 'took'} $${m.amount} ${m.type === 'give' ? 'to' : 'from'} ${m.person}${m.reason ? ' for ' + m.reason : ''}.`));
+  if (owing().length) lines.push('Outstanding:', ...owing().map(m => `${owed(m)}, ${left(m.due)}.`));
+  if (+total('give')) lines.push(`Total owed to you: $${total('give')}.`);
+  if (+total('take')) lines.push(`Total you owe: $${total('take')}.`);
+  if (open().length) lines.push(`Pending tasks: ${open().length}.`, ...open().map(t => `${t.person}: ${t.title}, ${status(t)}.`));
+  else lines.push('You have no pending tasks.');
   $('reportBox').innerHTML = `<div class="card">${lines.map(esc).join('<br>')}</div>`;
   say(lines);
 }
@@ -505,12 +562,13 @@ addEventListener('scroll', () => {
 
 function render() {
   $('taskList').innerHTML = page('tasks', open(), t => `<div class="card ${late(t) ? 'late' : ''}"><div class="title">${esc(t.title)}</div><div class="meta">${esc(t.person)}, ${status(t)}</div>${t.repeat ? `<div class="row"><button class="alt" onclick="mark('${esc(t.id)}','yes')">Received</button><button class="alt" onclick="mark('${esc(t.id)}','no')">Not received</button></div>` : ''}<div class="row"><button class="wa" onclick="follow('${esc(t.id)}')">Follow up</button><button class="alt" onclick="done('${esc(t.id)}')">${icon('check')}${t.repeat ? 'End task' : 'Done'}</button></div></div>`) || '<p class="empty">No pending tasks. Type or record one to start.</p>';
-  $('totals').innerHTML = `<div>Owed to you<b>$${total('give')}</b></div><div>You owe<b>$${total('take')}</b></div>`;
+  $('totals').innerHTML = [['give','Owed to you'],['take','You owe']].filter(([k]) => +total(k)).map(([k, h]) => `<div class="${k}">${h}<b>$${total(k)}</b></div>`).join('');
   $('moneyList').innerHTML = [['give','Debtors (owe you)'],['take','Creditors (you owe)']].map(([type, h]) => `<h3>${h}</h3>` + page(type, owing().filter(m => m.type === type), m => `<div class="card"><div class="top"><span class="title">${esc(m.person)}</span><span class="amt">$${esc(m.amount)}</span></div><div class="meta">${esc(m.reason)}, ${left(m.due)}</div><div class="row"><button class="wa" onclick="remind('${esc(m.id)}')">Follow up</button><button class="alt" onclick="settle('${esc(m.id)}')">${icon('check')}Paid back</button></div></div>`)).join('');
   const sel = v('pick');
   $('pick').innerHTML = db.projects.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
   if (db.projects.some(p => p.id === sel)) $('pick').value = sel;
   $('bill').innerHTML = `<b>Total invested: $${spent().reduce((s, e) => s + +e.amount, 0).toFixed(2)}</b>` + page('bill' + v('pick'), spent().reverse(), e => `<div>${esc(e.item)}: $${esc(e.amount)}</div>`);
+  $('bill').hidden = !spent().length;
   $('people').innerHTML = db.contacts.map(c => `<option value="${esc(c.name)}">`).join('');
   $('contactList').innerHTML = page('contacts', db.contacts, c => `<div class="card top"><span class="avatar">${esc(c.name.charAt(0).toUpperCase())}</span><div class="who"><div class="title">${esc(c.name)}</div><div class="meta">${esc(c.phone)}</div></div><button class="alt" onclick="editContact('${esc(c.id)}')">Edit</button></div>`);
 }
@@ -552,6 +610,7 @@ async function changeCreds() {
   toast('Login details changed.');
 }
 async function logout() {
+  hush();
   await api('logout', {}, true);
   cfg = {...cfg, token:''}; await saveCfg();
   db = {tasks:[], money:[], projects:[], expenses:[], contacts:[]}; render(); showLogin();
@@ -564,8 +623,11 @@ async function init() {
   if (old && await saveCfg()) localStorage.removeItem('cfg');
   navigator.storage?.persist?.(); // ask the browser not to clear it to free space
   $('cc').value = cfg.cc || ''; $('sUser').value = cfg.user || '';
-  speechSynthesis.onvoiceschanged = fillVoices; // voices load a moment after the page
-  fillVoices();
+  $('wave').querySelector('span').innerHTML = '<i></i>'.repeat(25);
+  $('voice').innerHTML = Object.entries(VOICES).map(([k, d]) => `<option value="${k}">${k} (${d.toLowerCase()})</option>`).join('') + '<option value="phone">Phone voice</option>';
+  $('voice').value = VOICES[cfg.voice] || cfg.voice === 'phone' ? cfg.voice : 'Sulafat';
+  $('voiceOn').value = cfg.mute ? 'off' : '';
+  $('uName').value = cfg.name || '';
   if (cfg.token) start(); else showLogin();
 }
 init();
